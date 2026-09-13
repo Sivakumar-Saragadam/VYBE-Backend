@@ -7,15 +7,20 @@ from app.core.dependencies import get_current_user
 from app.db.session import get_db
 from app.models.event import Event
 from app.models.user import User
-from app.schemas.event import EventCreateRequest, EventResponse, EventUpdateRequest
+from app.schemas.event import EventCreateRequest, EventResponse, EventUpdateRequest, NearbyEventResponse
 from app.services.event_service import (
     create_event,
     get_event_by_id,
     get_event_coordinates,
     get_events,
     update_event,
-     delete_event,
+    delete_event,
+    get_nearby_events,
 )
+
+from geoalchemy2.elements import WKTElement
+from geoalchemy2.functions import ST_Distance
+from sqlalchemy import select
 
 
 
@@ -95,6 +100,34 @@ def get_events_endpoint(
         build_event_response(
             db=db,
             event=event,
+        )
+        for event in events
+    ]
+
+
+@router.get(
+    "/nearby",
+    response_model=List[NearbyEventResponse],
+)
+def get_nearby_events_endpoint(
+    latitude: float,
+    longitude: float,
+    radius: float = 5000,
+    db: Session = Depends(get_db),
+):
+    events = get_nearby_events(
+        db=db,
+        latitude=latitude,
+        longitude=longitude,
+        radius=radius,
+    )
+
+    return [
+        build_nearby_event_response(
+            db=db,
+            event=event,
+            latitude=latitude,
+            longitude=longitude,
         )
         for event in events
     ]
@@ -199,3 +232,49 @@ def delete_event_endpoint(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(error),
         )
+
+
+def build_nearby_event_response(
+    db: Session,
+    event: Event,
+    latitude: float,
+    longitude: float,
+) -> NearbyEventResponse:
+
+    event_latitude, event_longitude = get_event_coordinates(
+        db=db,
+        event=event,
+    )
+
+    user_location = WKTElement(
+        f"POINT({longitude} {latitude})",
+        srid=4326,
+    )
+
+    result = db.execute(
+        select(
+            ST_Distance(
+                Event.location,
+                user_location,
+            )
+        ).where(
+            Event.id == event.id
+        )
+    ).scalar()
+
+    return NearbyEventResponse(
+        id=str(event.id),
+        title=event.title,
+        description=event.description,
+        category=event.category,
+        image_url=event.image_url,
+        start_time=event.start_time,
+        end_time=event.end_time,
+        venue=event.venue,
+        city=event.city,
+        latitude=event_latitude,
+        longitude=event_longitude,
+        created_by=str(event.created_by),
+        distance_meters=float(result),
+    )
+

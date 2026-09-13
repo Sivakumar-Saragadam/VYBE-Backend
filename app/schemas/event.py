@@ -67,3 +67,7 @@ class EventUpdateRequest(BaseModel):
 
     latitude: float
     longitude: float
+
+
+class NearbyEventResponse(EventResponse):
+    distance_meters: float

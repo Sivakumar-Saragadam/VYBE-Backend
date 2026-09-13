@@ -11,6 +11,8 @@ from app.models.user import User
 from app.schemas.event import (EventCreateRequest, EventUpdateRequest)
 from sqlalchemy import cast
 from geoalchemy2 import Geometry
+from geoalchemy2 import Geography
+from geoalchemy2.functions import ST_DWithin, ST_Distance
 
 
 
@@ -128,3 +130,35 @@ def delete_event(
 
     db.delete(event)
     db.commit()
+
+
+def get_nearby_events(
+    db: Session,
+    latitude: float,
+    longitude: float,
+    radius: float,
+) -> List[Event]:
+
+    user_location = WKTElement(
+        f"POINT({longitude} {latitude})",
+        srid=4326,
+    )
+
+    distance = ST_Distance(
+        Event.location,
+        user_location,
+    )
+
+    events = db.scalars(
+        select(Event)
+        .where(
+            ST_DWithin(
+                Event.location,
+                user_location,
+                radius,
+            )
+        )
+        .order_by(distance.asc())
+    ).all()
+
+    return events
