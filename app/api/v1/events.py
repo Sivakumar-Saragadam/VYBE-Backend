@@ -1,11 +1,22 @@
+from typing import List
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_current_user
 from app.db.session import get_db
+from app.models.event import Event
 from app.models.user import User
-from app.schemas.event import EventCreateRequest, EventResponse
-from app.services.event_service import create_event
+from app.schemas.event import EventCreateRequest, EventResponse, EventUpdateRequest
+from app.services.event_service import (
+    create_event,
+    get_event_by_id,
+    get_event_coordinates,
+    get_events,
+    update_event,
+     delete_event,
+)
+
 
 
 router = APIRouter(
@@ -15,8 +26,14 @@ router = APIRouter(
 
 
 def build_event_response(
-    event,
+    db: Session,
+    event: Event,
 ) -> EventResponse:
+
+    latitude, longitude = get_event_coordinates(
+        db=db,
+        event=event,
+    )
 
     return EventResponse(
         id=str(event.id),
@@ -28,8 +45,8 @@ def build_event_response(
         end_time=event.end_time,
         venue=event.venue,
         city=event.city,
-        latitude=0.0,
-        longitude=0.0,
+        latitude=latitude,
+        longitude=longitude,
         created_by=str(event.created_by),
     )
 
@@ -51,10 +68,134 @@ def create_event_endpoint(
             request=request,
         )
 
-        return build_event_response(event)
+        return build_event_response(
+            db=db,
+            event=event,
+        )
 
     except ValueError as error:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        )
+
+
+@router.get(
+    "",
+    response_model=List[EventResponse],
+)
+def get_events_endpoint(
+    db: Session = Depends(get_db),
+):
+    events = get_events(
+        db=db,
+    )
+
+    return [
+        build_event_response(
+            db=db,
+            event=event,
+        )
+        for event in events
+    ]
+
+
+@router.get(
+    "/{event_id}",
+    response_model=EventResponse,
+)
+def get_event_endpoint(
+    event_id: str,
+    db: Session = Depends(get_db),
+):
+    try:
+        event = get_event_by_id(
+            db=db,
+            event_id=event_id,
+        )
+
+        return build_event_response(
+            db=db,
+            event=event,
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        )
+
+
+@router.put(
+    "/{event_id}",
+    response_model=EventResponse,
+)
+def update_event_endpoint(
+    event_id: str,
+    request: EventUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        event = get_event_by_id(
+            db=db,
+            event_id=event_id,
+        )
+
+        if event.created_by != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only update your own events.",
+            )
+
+        event = update_event(
+            db=db,
+            event=event,
+            request=request,
+        )
+
+        return build_event_response(
+            db=db,
+            event=event,
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        )
+
+
+@router.delete(
+    "/{event_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_event_endpoint(
+    event_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        event = get_event_by_id(
+            db=db,
+            event_id=event_id,
+        )
+
+        if event.created_by != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only delete your own events.",
+            )
+
+        delete_event(
+            db=db,
+            event=event,
+        )
+
+        return None
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
             detail=str(error),
         )

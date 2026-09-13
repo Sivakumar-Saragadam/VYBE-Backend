@@ -1,9 +1,17 @@
+from typing import List
+
+from geoalchemy2.functions import ST_X, ST_Y
+from sqlalchemy import select
+
 from geoalchemy2.elements import WKTElement
 from sqlalchemy.orm import Session
 
 from app.models.event import Event
 from app.models.user import User
-from app.schemas.event import EventCreateRequest
+from app.schemas.event import (EventCreateRequest, EventUpdateRequest)
+from sqlalchemy import cast
+from geoalchemy2 import Geometry
+
 
 
 def create_event(
@@ -35,3 +43,88 @@ def create_event(
     db.refresh(event)
 
     return event
+
+
+def get_events(
+    db: Session,
+) -> List[Event]:
+
+    events = db.scalars(
+        select(Event)
+        .order_by(Event.start_time.asc())
+    ).all()
+
+    return events
+
+
+def get_event_coordinates(
+    db: Session,
+    event: Event,
+):
+    result = db.execute(
+        select(
+            ST_X(cast(Event.location, Geometry)),
+            ST_Y(cast(Event.location, Geometry)),
+        ).where(
+            Event.id == event.id
+        )
+    ).first()
+
+    if not result:
+        return 0.0, 0.0
+
+    longitude, latitude = result
+
+    return latitude, longitude
+
+
+def get_event_by_id(
+    db: Session,
+    event_id,
+) -> Event:
+
+    event = db.scalar(
+        select(Event).where(
+            Event.id == event_id
+        )
+    )
+
+    if not event:
+        raise ValueError("Event not found.")
+
+    return event
+
+
+def update_event(
+    db: Session,
+    event: Event,
+    request: EventUpdateRequest,
+) -> Event:
+
+    event.title = request.title
+    event.description = request.description
+    event.category = request.category
+    event.image_url = request.image_url
+    event.start_time = request.start_time
+    event.end_time = request.end_time
+    event.venue = request.venue
+    event.city = request.city
+
+    event.location = WKTElement(
+        f"POINT({request.longitude} {request.latitude})",
+        srid=4326,
+    )
+
+    db.commit()
+    db.refresh(event)
+
+    return event
+
+
+def delete_event(
+    db: Session,
+    event: Event,
+) -> None:
+
+    db.delete(event)
+    db.commit()

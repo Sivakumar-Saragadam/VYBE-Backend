@@ -44,3 +44,26 @@ class EventResponse(BaseModel):
     longitude: float
 
     created_by: str
+
+
+class EventUpdateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: Optional[str] = None
+    category: str = Field(min_length=1, max_length=50)
+    image_url: Optional[str] = None
+
+    start_time: datetime
+    end_time: Optional[datetime] = None
+
+    venue: Optional[str] = Field(
+        default=None,
+        max_length=200,
+    )
+
+    city: Optional[str] = Field(
+        default=None,
+        max_length=100,
+    )
+
+    latitude: float
+    longitude: float
