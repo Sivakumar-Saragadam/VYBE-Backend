@@ -1,7 +1,6 @@
 from typing import List
 
 from geoalchemy2.functions import ST_X, ST_Y
-from sqlalchemy import select
 
 from geoalchemy2.elements import WKTElement
 from sqlalchemy.orm import Session
@@ -9,10 +8,12 @@ from sqlalchemy.orm import Session
 from app.models.event import Event
 from app.models.user import User
 from app.schemas.event import (EventCreateRequest, EventUpdateRequest)
-from sqlalchemy import cast
+from sqlalchemy import cast, func, select, or_
 from geoalchemy2 import Geometry
 from geoalchemy2 import Geography
 from geoalchemy2.functions import ST_DWithin, ST_Distance
+
+
 
 
 
@@ -53,6 +54,12 @@ def get_events(
 
     events = db.scalars(
         select(Event)
+        .where(
+            or_(
+                Event.end_time.is_(None),
+                Event.end_time >= func.now(),
+            )
+        )
         .order_by(Event.start_time.asc())
     ).all()
 
@@ -162,3 +169,53 @@ def get_nearby_events(
     ).all()
 
     return events
+
+
+def get_nearby_events_with_distance(
+    db: Session,
+    latitude: float,
+    longitude: float,
+    radius: float,
+):
+    user_location = WKTElement(
+        f"POINT({longitude} {latitude})",
+        srid=4326,
+    )
+
+    distance = ST_Distance(
+        Event.location,
+        user_location,
+    )
+
+    longitude_value = ST_X(
+        cast(Event.location, Geometry)
+    )
+
+    latitude_value = ST_Y(
+        cast(Event.location, Geometry)
+    )
+
+    results = db.execute(
+        select(
+            Event,
+            distance.label("distance_meters"),
+            latitude_value.label("latitude"),
+            longitude_value.label("longitude"),
+        )
+        .where(
+            ST_DWithin(
+                Event.location,
+                user_location,
+                radius,
+            ),
+            or_(
+                Event.end_time.is_(None),
+                Event.end_time >= func.now(),
+            ),
+        )
+        .order_by(
+            distance.asc()
+        )
+    ).all()
+
+    return results

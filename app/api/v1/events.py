@@ -16,6 +16,7 @@ from app.services.event_service import (
     update_event,
     delete_event,
     get_nearby_events,
+    get_nearby_events_with_distance,
 )
 
 from geoalchemy2.elements import WKTElement
@@ -115,7 +116,7 @@ def get_nearby_events_endpoint(
     radius: float = 5000,
     db: Session = Depends(get_db),
 ):
-    events = get_nearby_events(
+    results = get_nearby_events_with_distance(
         db=db,
         latitude=latitude,
         longitude=longitude,
@@ -123,13 +124,27 @@ def get_nearby_events_endpoint(
     )
 
     return [
-        build_nearby_event_response(
-            db=db,
-            event=event,
-            latitude=latitude,
-            longitude=longitude,
+        NearbyEventResponse(
+            id=str(event.id),
+            title=event.title,
+            description=event.description,
+            category=event.category,
+            image_url=event.image_url,
+            start_time=event.start_time,
+            end_time=event.end_time,
+            venue=event.venue,
+            city=event.city,
+            latitude=float(latitude_value),
+            longitude=float(longitude_value),
+            created_by=str(event.created_by),
+            distance_meters=float(distance_meters),
         )
-        for event in events
+        for (
+            event,
+            distance_meters,
+            latitude_value,
+            longitude_value,
+        ) in results
     ]
 
 
