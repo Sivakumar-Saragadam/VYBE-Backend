@@ -1,9 +1,20 @@
+from typing import Optional
+
 from pydantic import BaseModel, EmailStr, Field
 
 
 class RegisterRequest(BaseModel):
+    full_name: str = Field(
+        min_length=2,
+        max_length=200,
+    )
+
     email: EmailStr
-    password: str = Field(min_length=8, max_length=128)
+
+    password: str = Field(
+        min_length=8,
+        max_length=128,
+    )
 
 
 class RegisterResponse(BaseModel):
@@ -41,9 +52,9 @@ class LoginResponse(BaseModel):
 class MeResponse(BaseModel):
     id: str
     email: EmailStr
+    full_name: str
     is_verified: bool
     is_active: bool
-
 
 class RefreshTokenRequest(BaseModel):
     refresh_token: str

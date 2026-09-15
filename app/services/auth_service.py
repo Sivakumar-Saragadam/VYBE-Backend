@@ -8,6 +8,7 @@ from app.core.verification import generate_verification_code
 from app.core.config import VERIFICATION_CODE_EXPIRE_MINUTES
 from app.models.email_verification import EmailVerification
 from app.models.user import User
+from app.models.user_profile import UserProfile
 from app.services.email_service import send_verification_email
 from app.core.jwt import create_access_token, create_refresh_token
 from app.models.refresh_token import RefreshToken
@@ -15,6 +16,7 @@ from app.models.refresh_token import RefreshToken
 
 def register_user(
     db: Session,
+    full_name: str,
     email: str,
     password: str,
 ) -> User:
@@ -32,6 +34,14 @@ def register_user(
 
     db.add(user)
     db.flush()
+
+    profile = UserProfile(
+        user_id=user.id,
+        full_name=full_name,
+        username=email.split("@")[0],
+    )
+
+    db.add(profile)
 
     verification_code = generate_verification_code()
 
@@ -53,7 +63,9 @@ def register_user(
             verification_code=verification_code,
         )
     except Exception as error:
-        print(f"Failed to send verification email: {error}")
+        print(
+            f"Failed to send verification email: {error}"
+        )
 
     return user
 

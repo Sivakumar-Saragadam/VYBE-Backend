@@ -61,6 +61,7 @@ def register(
     try:
         user = register_user(
             db=db,
+            full_name=request.full_name,
             email=request.email,
             password=request.password,
         )
@@ -77,6 +78,7 @@ def register(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(error),
         )
+
     
 
 
@@ -165,6 +167,7 @@ def get_me(
     return MeResponse(
         id=str(current_user.id),
         email=current_user.email,
+        full_name=current_user.profile.full_name,
         is_verified=current_user.is_verified,
         is_active=current_user.is_active,
     )

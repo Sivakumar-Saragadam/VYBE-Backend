@@ -29,14 +29,9 @@ class UserProfile(Base):
         nullable=False,
     )
 
-    first_name: Mapped[str] = mapped_column(
-        String(100),
+    full_name: Mapped[str] = mapped_column(
+        String(200),
         nullable=False,
-    )
-
-    last_name: Mapped[Optional[str]] = mapped_column(
-        String(100),
-        nullable=True,
     )
 
     username: Mapped[str] = mapped_column(
