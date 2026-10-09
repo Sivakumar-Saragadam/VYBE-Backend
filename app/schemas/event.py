@@ -71,3 +71,8 @@ class EventUpdateRequest(BaseModel):
 
 class NearbyEventResponse(EventResponse):
     distance_meters: float
+
+
+class EventFavoriteResponse(BaseModel):
+    event_id: str
+    is_favorited: bool

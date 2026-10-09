@@ -45,8 +45,7 @@ def update_user_profile(
     )
 
     if profile:
-        profile.first_name = request.first_name
-        profile.last_name = request.last_name
+        profile.full_name = request.full_name
         profile.username = request.username
         profile.bio = request.bio
         profile.profile_image_url = request.profile_image_url
@@ -58,8 +57,7 @@ def update_user_profile(
     else:
         profile = UserProfile(
             user_id=user.id,
-            first_name=request.first_name,
-            last_name=request.last_name,
+            full_name=request.full_name,
             username=request.username,
             bio=request.bio,
             profile_image_url=request.profile_image_url,

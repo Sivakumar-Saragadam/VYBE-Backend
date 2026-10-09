@@ -7,7 +7,8 @@ from app.core.dependencies import get_current_user
 from app.db.session import get_db
 from app.models.event import Event
 from app.models.user import User
-from app.schemas.event import EventCreateRequest, EventResponse, EventUpdateRequest, NearbyEventResponse
+from app.schemas.event import EventCreateRequest, EventFavoriteResponse, EventResponse, EventUpdateRequest, NearbyEventResponse
+from app.services.event_favorites import get_user_event_favorites, remove_event_favorite, add_event_favorite, is_event_favorited
 from app.services.event_service import (
     create_event,
     get_event_by_id,
@@ -15,13 +16,14 @@ from app.services.event_service import (
     get_events,
     update_event,
     delete_event,
-    get_nearby_events,
     get_nearby_events_with_distance,
 )
 
 from geoalchemy2.elements import WKTElement
 from geoalchemy2.functions import ST_Distance
 from sqlalchemy import select
+from fastapi import Query
+from app.services.event_service import get_events_in_viewport
 
 
 
@@ -147,6 +149,201 @@ def get_nearby_events_endpoint(
         ) in results
     ]
 
+@router.get(
+    "/favorites",
+    response_model=list[EventResponse],
+)
+def get_favorite_events_endpoint(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    events = get_user_event_favorites(
+        db=db,
+        user_id=current_user.id,
+    )
+
+    response = []
+
+    for event in events:
+        latitude, longitude = get_event_coordinates(
+            db=db,
+            event=event,
+        )
+
+        response.append(
+            EventResponse(
+                id=str(event.id),
+                title=event.title,
+                description=event.description,
+                category=event.category,
+                image_url=event.image_url,
+                start_time=event.start_time,
+                end_time=event.end_time,
+                venue=event.venue,
+                city=event.city,
+                latitude=latitude,
+                longitude=longitude,
+                created_by=str(event.created_by),
+            )
+        )
+
+    return response
+
+
+@router.get(
+    "/map",
+    response_model=List[EventResponse],
+)
+def get_map_events_endpoint(
+    min_lat: float = Query(..., ge=-90, le=90),
+    min_lon: float = Query(..., ge=-180, le=180),
+    max_lat: float = Query(..., ge=-90, le=90),
+    max_lon: float = Query(..., ge=-180, le=180),
+    limit: int = Query(default=300, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    if min_lat >= max_lat:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="min_lat must be less than max_lat.",
+        )
+
+    if min_lon >= max_lon:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="min_lon must be less than max_lon.",
+        )
+
+    results = get_events_in_viewport(
+        db=db,
+        min_lat=min_lat,
+        min_lon=min_lon,
+        max_lat=max_lat,
+        max_lon=max_lon,
+        limit=limit,
+    )
+
+    return [
+        EventResponse(
+            id=str(event.id),
+            title=event.title,
+            description=event.description,
+            category=event.category,
+            image_url=event.image_url,
+            start_time=event.start_time,
+            end_time=event.end_time,
+            venue=event.venue,
+            city=event.city,
+            latitude=float(latitude),
+            longitude=float(longitude),
+            created_by=str(event.created_by),
+        )
+        for event, latitude, longitude in results
+    ]
+
+
+
+
+@router.post(
+    "/{event_id}/favorite",
+    response_model=EventFavoriteResponse,
+)
+def favorite_event_endpoint(
+    event_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        event = get_event_by_id(
+            db=db,
+            event_id=event_id,
+        )
+
+        add_event_favorite(
+            db=db,
+            user_id=current_user.id,
+            event_id=event.id,
+        )
+
+        return EventFavoriteResponse(
+            event_id=str(event.id),
+            is_favorited=True,
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        )
+
+
+@router.delete(
+    "/{event_id}/favorite",
+    response_model=EventFavoriteResponse,
+)
+def unfavorite_event_endpoint(
+    event_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        event = get_event_by_id(
+            db=db,
+            event_id=event_id,
+        )
+
+        remove_event_favorite(
+            db=db,
+            user_id=current_user.id,
+            event_id=event.id,
+        )
+
+        return EventFavoriteResponse(
+            event_id=str(event.id),
+            is_favorited=False,
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        )
+
+
+@router.get(
+    "/{event_id}/favorite",
+    response_model=EventFavoriteResponse,
+)
+def get_event_favorite_endpoint(
+    event_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        event = get_event_by_id(
+            db=db,
+            event_id=event_id,
+        )
+
+        is_favorited = is_event_favorited(
+            db=db,
+            user_id=current_user.id,
+            event_id=event.id,
+        )
+
+        return EventFavoriteResponse(
+            event_id=str(event.id),
+            is_favorited=is_favorited,
+        )
+    
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        )
+
+
+
 
 @router.get(
     "/{event_id}",
@@ -212,6 +409,8 @@ def update_event_endpoint(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(error),
         )
+
+
 
 
 @router.delete(
@@ -292,4 +491,6 @@ def build_nearby_event_response(
         created_by=str(event.created_by),
         distance_meters=float(result),
     )
+
+
 

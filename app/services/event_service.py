@@ -10,7 +10,6 @@ from app.models.user import User
 from app.schemas.event import (EventCreateRequest, EventUpdateRequest)
 from sqlalchemy import cast, func, select, or_
 from geoalchemy2 import Geometry
-from geoalchemy2 import Geography
 from geoalchemy2.functions import ST_DWithin, ST_Distance
 
 
@@ -216,6 +215,54 @@ def get_nearby_events_with_distance(
         .order_by(
             distance.asc()
         )
+    ).all()
+
+    return results
+
+
+
+def get_events_in_viewport(
+    db: Session,
+    min_lat: float,
+    min_lon: float,
+    max_lat: float,
+    max_lon: float,
+    limit: int = 300,
+):
+    envelope = func.ST_MakeEnvelope(
+        min_lon,
+        min_lat,
+        max_lon,
+        max_lat,
+        4326,
+    )
+
+    longitude_value = ST_X(
+        cast(Event.location, Geometry)
+    )
+
+    latitude_value = ST_Y(
+        cast(Event.location, Geometry)
+    )
+
+    results = db.execute(
+        select(
+            Event,
+            latitude_value.label("latitude"),
+            longitude_value.label("longitude"),
+        )
+        .where(
+            func.ST_Intersects(
+                cast(Event.location, Geometry),
+                envelope,
+            ),
+            or_(
+                Event.end_time.is_(None),
+                Event.end_time >= func.now(),
+            ),
+        )
+        .order_by(Event.start_time.asc())
+        .limit(limit)
     ).all()
 
     return results

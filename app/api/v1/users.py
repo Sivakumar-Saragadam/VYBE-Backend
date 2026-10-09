@@ -27,9 +27,7 @@ def build_profile_response(
     return UserProfileResponse(
         id=str(user.id),
         email=user.email,
-        is_verified=user.is_verified,
-        first_name=profile.first_name,
-        last_name=profile.last_name,
+        full_name=profile.full_name,
         username=profile.username,
         bio=profile.bio,
         profile_image_url=profile.profile_image_url,
