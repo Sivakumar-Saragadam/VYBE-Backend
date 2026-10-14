@@ -24,7 +24,12 @@ from geoalchemy2.functions import ST_Distance
 from sqlalchemy import select
 from fastapi import Query
 from app.services.event_service import get_events_in_viewport
+import os
+from uuid import uuid4
+from urllib.parse import quote
 
+import httpx
+from fastapi import File, UploadFile
 
 
 router = APIRouter(
@@ -491,6 +496,132 @@ def build_nearby_event_response(
         created_by=str(event.created_by),
         distance_meters=float(result),
     )
+
+
+
+@router.post("/{event_id}/image")
+async def upload_event_image(
+    event_id: str,
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    # Validate the image type.
+    allowed_types = {
+        "image/jpeg": "jpg",
+        "image/png": "png",
+        "image/webp": "webp",
+    }
+
+    if file.content_type not in allowed_types:
+        raise HTTPException(
+            status_code=400,
+            detail="Only JPEG, PNG, and WebP images are allowed.",
+        )
+
+    # Enforce a 5 MB maximum.
+    contents = await file.read(5 * 1024 * 1024 + 1)
+
+    if not contents or len(contents) > 5 * 1024 * 1024:
+        raise HTTPException(
+            status_code=400,
+            detail="Image must be non-empty and no larger than 5 MB.",
+        )
+
+    # Verify that the event exists and belongs to this user.
+    try:
+        event = get_event_by_id(db=db, event_id=event_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=404,
+            detail="Event not found.",
+        )
+
+    if str(event.created_by) != str(current_user.id):
+        raise HTTPException(
+            status_code=403,
+            detail="You can only upload images for your own events.",
+        )
+
+    # Read credentials from the server environment.
+    supabase_url = os.getenv("SUPABASE_URL")
+    supabase_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    bucket = os.getenv(
+        "SUPABASE_EVENT_IMAGES_BUCKET",
+        "event-images",
+    )
+
+    if not supabase_url or not supabase_key:
+        raise HTTPException(
+            status_code=500,
+            detail="Image storage is not configured.",
+        )
+
+    # Use a unique path to avoid filename collisions.
+    extension = allowed_types[file.content_type]
+    object_path = f"{event.id}/{uuid4().hex}.{extension}"
+
+    encoded_path = quote(object_path, safe="/")
+    encoded_bucket = quote(bucket, safe="")
+
+    upload_url = (
+        f"{supabase_url.rstrip('/')}"
+        f"/storage/v1/object/{encoded_bucket}/{encoded_path}"
+    )
+
+    headers = {
+        "Authorization": f"Bearer {supabase_key}",
+        "apikey": supabase_key,
+        "Content-Type": file.content_type,
+        "x-upsert": "false",
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(
+                upload_url,
+                content=contents,
+                headers=headers,
+            )
+            response.raise_for_status()
+
+    except httpx.HTTPStatusError as exc:
+        # Log the response on the server, not the secret key.
+        print(
+            "Supabase image upload failed:",
+            exc.response.status_code,
+            exc.response.text,
+        )
+        raise HTTPException(
+            status_code=502,
+            detail="Could not upload the event image.",
+        ) from exc
+
+    except httpx.RequestError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Could not connect to image storage.",
+        ) from exc
+
+    # Save the public image URL to the existing event record.
+    public_url = (
+        f"{supabase_url.rstrip('/')}"
+        f"/storage/v1/object/public/{encoded_bucket}/{encoded_path}"
+    )
+
+    try:
+        event.image_url = public_url
+        db.commit()
+        db.refresh(event)
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Image uploaded, but the event could not be updated.",
+        )
+
+    return {"image_url": public_url}
+
 
 
 
