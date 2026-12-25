@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from typing import Dict
+from uuid import uuid4
 
 import jwt
 
@@ -42,6 +43,8 @@ def create_refresh_token(
     payload: Dict[str, object] = {
         "sub": user_id,
         "type": "refresh",
+        # Keeps tokens issued in the same second unique.
+        "jti": uuid4().hex,
         "exp": expires_at,
     }
 

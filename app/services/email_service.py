@@ -1,24 +1,35 @@
+import logging
+
 import httpx
 
 from app.core.config import (
     BREVO_API_KEY,
     BREVO_SENDER_EMAIL,
     BREVO_SENDER_NAME,
+    VERIFICATION_CODE_EXPIRE_MINUTES,
 )
 
+
+logger = logging.getLogger(__name__)
 
 BREVO_EMAIL_URL = "https://api.brevo.com/v3/smtp/email"
 
 
-def send_verification_email(
+def _send_code_email(
     recipient_email: str,
-    verification_code: str,
+    subject: str,
+    heading: str,
+    intro: str,
+    code: str,
+    ignore_note: str,
 ) -> None:
     if not BREVO_API_KEY:
         raise RuntimeError("BREVO_API_KEY is not configured.")
 
     if not BREVO_SENDER_EMAIL:
         raise RuntimeError("BREVO_SENDER_EMAIL is not configured.")
+
+    expiry = f"{VERIFICATION_CODE_EXPIRE_MINUTES} minutes"
 
     payload = {
         "sender": {
@@ -30,23 +41,22 @@ def send_verification_email(
                 "email": recipient_email,
             }
         ],
-        "subject": "Your VYBE verification code",
+        "subject": subject,
         "htmlContent": f"""
             <html>
                 <body>
-                    <h2>Welcome to VYBE</h2>
+                    <h2>{heading}</h2>
 
-                    <p>Your verification code is:</p>
+                    <p>{intro}</p>
 
-                    <h1>{verification_code}</h1>
+                    <h1>{code}</h1>
 
                     <p>
-                        This code will expire in 10 minutes.
+                        This code will expire in {expiry}.
                     </p>
 
                     <p>
-                        If you did not create a VYBE account,
-                        you can safely ignore this email.
+                        {ignore_note}
                     </p>
 
                     <p>
@@ -55,11 +65,7 @@ def send_verification_email(
                 </body>
             </html>
         """,
-        "textContent": (
-            f"Your VYBE verification code is "
-            f"{verification_code}. "
-            f"It expires in 10 minutes."
-        ),
+        "textContent": f"{intro} {code}. It expires in {expiry}.",
     }
 
     headers = {
@@ -76,3 +82,45 @@ def send_verification_email(
     )
 
     response.raise_for_status()
+
+
+def send_verification_email(
+    recipient_email: str,
+    verification_code: str,
+) -> None:
+    """Runs as a background task, so failures are logged, not raised."""
+    try:
+        _send_code_email(
+            recipient_email=recipient_email,
+            subject="Your VYBE verification code",
+            heading="Welcome to VYBE",
+            intro="Your VYBE verification code is:",
+            code=verification_code,
+            ignore_note=(
+                "If you did not create a VYBE account, "
+                "you can safely ignore this email."
+            ),
+        )
+    except Exception:
+        logger.exception("Failed to send verification email")
+
+
+def send_password_reset_email(
+    recipient_email: str,
+    reset_code: str,
+) -> None:
+    """Runs as a background task, so failures are logged, not raised."""
+    try:
+        _send_code_email(
+            recipient_email=recipient_email,
+            subject="Reset your VYBE password",
+            heading="Reset your password",
+            intro="Your VYBE password reset code is:",
+            code=reset_code,
+            ignore_note=(
+                "If you did not ask to reset your password, "
+                "you can safely ignore this email."
+            ),
+        )
+    except Exception:
+        logger.exception("Failed to send password reset email")

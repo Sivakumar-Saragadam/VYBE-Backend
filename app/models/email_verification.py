@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -11,6 +11,10 @@ from app.db.models import Base
 
 if TYPE_CHECKING:
     from app.models.user import User
+
+
+PURPOSE_VERIFY_EMAIL = "verify_email"
+PURPOSE_RESET_PASSWORD = "reset_password"
 
 
 class EmailVerification(Base):
@@ -31,6 +35,20 @@ class EmailVerification(Base):
 
     code: Mapped[str] = mapped_column(
         String(6),
+        nullable=False,
+    )
+
+    purpose: Mapped[str] = mapped_column(
+        String(20),
+        default=PURPOSE_VERIFY_EMAIL,
+        server_default=PURPOSE_VERIFY_EMAIL,
+        nullable=False,
+    )
+
+    attempts: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
         nullable=False,
     )
 

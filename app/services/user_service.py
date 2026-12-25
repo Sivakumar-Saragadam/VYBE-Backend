@@ -1,9 +1,17 @@
-from sqlalchemy import select
+import uuid
+from typing import List, Tuple
+
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.models.event import Event
 from app.models.user import User
+from app.models.user_block import UserBlock
 from app.models.user_profile import UserProfile
 from app.schemas.user import UserProfileUpdateRequest
+from app.services.storage_service import event_image_folder, profile_image_folder
 
 
 def get_user_profile(
@@ -38,6 +46,10 @@ def update_user_profile(
     if existing_username:
         raise ValueError("Username is already taken.")
 
+    # Only touch fields the client sent, so saving the profile form does not
+    # erase the photo or location.
+    changes = request.model_dump(exclude_unset=True)
+
     profile = db.scalar(
         select(UserProfile).where(
             UserProfile.user_id == user.id
@@ -45,31 +57,96 @@ def update_user_profile(
     )
 
     if profile:
-        profile.full_name = request.full_name
-        profile.username = request.username
-        profile.bio = request.bio
-        profile.profile_image_url = request.profile_image_url
-        profile.date_of_birth = request.date_of_birth
-        profile.city = request.city
-        profile.latitude = request.latitude
-        profile.longitude = request.longitude
+        for field, value in changes.items():
+            setattr(profile, field, value)
 
     else:
-        profile = UserProfile(
-            user_id=user.id,
-            full_name=request.full_name,
-            username=request.username,
-            bio=request.bio,
-            profile_image_url=request.profile_image_url,
-            date_of_birth=request.date_of_birth,
-            city=request.city,
-            latitude=request.latitude,
-            longitude=request.longitude,
-        )
-
+        profile = UserProfile(user_id=user.id, **changes)
         db.add(profile)
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise ValueError("Username is already taken.")
+
     db.refresh(profile)
 
     return profile
+
+
+def delete_user_account(
+    db: Session,
+    user: User,
+) -> List[Tuple[str, str]]:
+    """Permanently delete the user and everything they own.
+
+    Returns the (image URL, folder) pairs to remove from storage afterwards.
+    """
+    images = [
+        (image_url, event_image_folder(event_id))
+        for event_id, image_url in db.execute(
+            select(Event.id, Event.image_url).where(
+                Event.created_by == user.id,
+                Event.image_url.is_not(None),
+            )
+        )
+    ]
+
+    profile_image_url = db.scalar(
+        select(UserProfile.profile_image_url).where(
+            UserProfile.user_id == user.id
+        )
+    )
+
+    if profile_image_url:
+        images.append((profile_image_url, profile_image_folder(user.id)))
+
+    # Profile, events, favourites, tokens, codes, reports and blocks are
+    # removed by ON DELETE CASCADE.
+    db.execute(delete(User).where(User.id == user.id))
+    db.commit()
+
+    return images
+
+
+def block_user(
+    db: Session,
+    blocker_id: uuid.UUID,
+    blocked_id: uuid.UUID,
+) -> None:
+    if not db.scalar(select(User.id).where(User.id == blocked_id)):
+        raise ValueError("User not found.")
+
+    db.execute(
+        insert(UserBlock)
+        .values(id=uuid.uuid4(), blocker_id=blocker_id, blocked_id=blocked_id)
+        .on_conflict_do_nothing()
+    )
+    db.commit()
+
+
+def unblock_user(
+    db: Session,
+    blocker_id: uuid.UUID,
+    blocked_id: uuid.UUID,
+) -> None:
+    db.execute(
+        delete(UserBlock).where(
+            UserBlock.blocker_id == blocker_id,
+            UserBlock.blocked_id == blocked_id,
+        )
+    )
+    db.commit()
+
+
+def get_blocked_profiles(
+    db: Session,
+    user_id: uuid.UUID,
+) -> List[UserProfile]:
+    return db.scalars(
+        select(UserProfile)
+        .join(UserBlock, UserBlock.blocked_id == UserProfile.user_id)
+        .where(UserBlock.blocker_id == user_id)
+        .order_by(UserBlock.created_at.desc())
+    ).all()

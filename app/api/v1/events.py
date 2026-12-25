@@ -1,35 +1,51 @@
-from typing import List
+from typing import List, Optional
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
 from sqlalchemy.orm import Session
 
-from app.core.dependencies import get_current_user
+from app.api.v1.uploads import store_image
+from app.core.dependencies import get_current_user, get_optional_user
 from app.db.session import get_db
 from app.models.event import Event
 from app.models.user import User
-from app.schemas.event import EventCreateRequest, EventFavoriteResponse, EventResponse, EventUpdateRequest, NearbyEventResponse
-from app.services.event_favorites import get_user_event_favorites, remove_event_favorite, add_event_favorite, is_event_favorited
+from app.schemas.event import (
+    EventCreateRequest,
+    EventFavoriteResponse,
+    EventImageResponse,
+    EventReportRequest,
+    EventReportResponse,
+    EventResponse,
+    EventUpdateRequest,
+    NearbyEventResponse,
+)
+from app.services.event_favorites import (
+    add_event_favorite,
+    get_user_event_favorites,
+    is_event_favorited,
+    remove_event_favorite,
+)
 from app.services.event_service import (
     create_event,
+    delete_event,
     get_event_by_id,
     get_event_coordinates,
     get_events,
-    update_event,
-    delete_event,
+    get_events_in_viewport,
     get_nearby_events_with_distance,
+    report_event,
+    update_event,
 )
-
-from geoalchemy2.elements import WKTElement
-from geoalchemy2.functions import ST_Distance
-from sqlalchemy import select
-from fastapi import Query
-from app.services.event_service import get_events_in_viewport
-import os
-from uuid import uuid4
-from urllib.parse import quote
-
-import httpx
-from fastapi import File, UploadFile
+from app.services.storage_service import delete_image, event_image_folder
 
 
 router = APIRouter(
@@ -38,17 +54,8 @@ router = APIRouter(
 )
 
 
-def build_event_response(
-    db: Session,
-    event: Event,
-) -> EventResponse:
-
-    latitude, longitude = get_event_coordinates(
-        db=db,
-        event=event,
-    )
-
-    return EventResponse(
+def event_fields(event: Event, latitude: float, longitude: float) -> dict:
+    return dict(
         id=str(event.id),
         title=event.title,
         description=event.description,
@@ -62,6 +69,45 @@ def build_event_response(
         longitude=longitude,
         created_by=str(event.created_by),
     )
+
+
+def build_event_response(db: Session, event: Event) -> EventResponse:
+    latitude, longitude = get_event_coordinates(db=db, event=event)
+
+    return EventResponse(**event_fields(event, latitude, longitude))
+
+
+def build_event_list(rows) -> List[EventResponse]:
+    return [
+        EventResponse(**event_fields(event, latitude, longitude))
+        for event, latitude, longitude in rows
+    ]
+
+
+def viewer_id(user: Optional[User]) -> Optional[UUID]:
+    return user.id if user else None
+
+
+def get_event_or_404(
+    event_id: UUID,
+    db: Session = Depends(get_db),
+) -> Event:
+    try:
+        return get_event_by_id(db=db, event_id=event_id)
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        )
+
+
+def require_owner(event: Event, user: User, message: str) -> None:
+    if event.created_by != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=message,
+        )
 
 
 @router.post(
@@ -74,23 +120,13 @@ def create_event_endpoint(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    try:
-        event = create_event(
-            db=db,
-            user=current_user,
-            request=request,
-        )
+    event = create_event(
+        db=db,
+        user=current_user,
+        request=request,
+    )
 
-        return build_event_response(
-            db=db,
-            event=event,
-        )
-
-    except ValueError as error:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(error),
-        )
+    return build_event_response(db=db, event=event)
 
 
 @router.get(
@@ -98,19 +134,19 @@ def create_event_endpoint(
     response_model=List[EventResponse],
 )
 def get_events_endpoint(
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
-    events = get_events(
-        db=db,
-    )
-
-    return [
-        build_event_response(
+    return build_event_list(
+        get_events(
             db=db,
-            event=event,
+            viewer_id=viewer_id(current_user),
+            limit=limit,
+            offset=offset,
         )
-        for event in events
-    ]
+    )
 
 
 @router.get(
@@ -118,9 +154,11 @@ def get_events_endpoint(
     response_model=List[NearbyEventResponse],
 )
 def get_nearby_events_endpoint(
-    latitude: float,
-    longitude: float,
-    radius: float = 5000,
+    latitude: float = Query(..., ge=-90, le=90),
+    longitude: float = Query(..., ge=-180, le=180),
+    radius: float = Query(default=5000, gt=0, le=200_000),
+    limit: int = Query(default=200, ge=1, le=500),
+    current_user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
     results = get_nearby_events_with_distance(
@@ -128,71 +166,38 @@ def get_nearby_events_endpoint(
         latitude=latitude,
         longitude=longitude,
         radius=radius,
+        viewer_id=viewer_id(current_user),
+        limit=limit,
     )
 
     return [
         NearbyEventResponse(
-            id=str(event.id),
-            title=event.title,
-            description=event.description,
-            category=event.category,
-            image_url=event.image_url,
-            start_time=event.start_time,
-            end_time=event.end_time,
-            venue=event.venue,
-            city=event.city,
-            latitude=float(latitude_value),
-            longitude=float(longitude_value),
-            created_by=str(event.created_by),
-            distance_meters=float(distance_meters),
+            **event_fields(event, event_latitude, event_longitude),
+            distance_meters=distance_meters,
         )
         for (
             event,
+            event_latitude,
+            event_longitude,
             distance_meters,
-            latitude_value,
-            longitude_value,
         ) in results
     ]
 
+
 @router.get(
     "/favorites",
-    response_model=list[EventResponse],
+    response_model=List[EventResponse],
 )
 def get_favorite_events_endpoint(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    events = get_user_event_favorites(
-        db=db,
-        user_id=current_user.id,
-    )
-
-    response = []
-
-    for event in events:
-        latitude, longitude = get_event_coordinates(
+    return build_event_list(
+        get_user_event_favorites(
             db=db,
-            event=event,
+            user_id=current_user.id,
         )
-
-        response.append(
-            EventResponse(
-                id=str(event.id),
-                title=event.title,
-                description=event.description,
-                category=event.category,
-                image_url=event.image_url,
-                start_time=event.start_time,
-                end_time=event.end_time,
-                venue=event.venue,
-                city=event.city,
-                latitude=latitude,
-                longitude=longitude,
-                created_by=str(event.created_by),
-            )
-        )
-
-    return response
+    )
 
 
 @router.get(
@@ -205,48 +210,32 @@ def get_map_events_endpoint(
     max_lat: float = Query(..., ge=-90, le=90),
     max_lon: float = Query(..., ge=-180, le=180),
     limit: int = Query(default=300, ge=1, le=500),
+    current_user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
     if min_lat >= max_lat:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail="min_lat must be less than max_lat.",
         )
 
     if min_lon >= max_lon:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail="min_lon must be less than max_lon.",
         )
 
-    results = get_events_in_viewport(
-        db=db,
-        min_lat=min_lat,
-        min_lon=min_lon,
-        max_lat=max_lat,
-        max_lon=max_lon,
-        limit=limit,
-    )
-
-    return [
-        EventResponse(
-            id=str(event.id),
-            title=event.title,
-            description=event.description,
-            category=event.category,
-            image_url=event.image_url,
-            start_time=event.start_time,
-            end_time=event.end_time,
-            venue=event.venue,
-            city=event.city,
-            latitude=float(latitude),
-            longitude=float(longitude),
-            created_by=str(event.created_by),
+    return build_event_list(
+        get_events_in_viewport(
+            db=db,
+            min_lat=min_lat,
+            min_lon=min_lon,
+            max_lat=max_lat,
+            max_lon=max_lon,
+            limit=limit,
+            viewer_id=viewer_id(current_user),
         )
-        for event, latitude, longitude in results
-    ]
-
-
+    )
 
 
 @router.post(
@@ -254,32 +243,22 @@ def get_map_events_endpoint(
     response_model=EventFavoriteResponse,
 )
 def favorite_event_endpoint(
-    event_id: str,
+    event: Event = Depends(get_event_or_404),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    try:
-        event = get_event_by_id(
-            db=db,
-            event_id=event_id,
-        )
+    event_id = event.id
 
-        add_event_favorite(
-            db=db,
-            user_id=current_user.id,
-            event_id=event.id,
-        )
+    add_event_favorite(
+        db=db,
+        user_id=current_user.id,
+        event_id=event_id,
+    )
 
-        return EventFavoriteResponse(
-            event_id=str(event.id),
-            is_favorited=True,
-        )
-
-    except ValueError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
-        )
+    return EventFavoriteResponse(
+        event_id=str(event_id),
+        is_favorited=True,
+    )
 
 
 @router.delete(
@@ -287,32 +266,22 @@ def favorite_event_endpoint(
     response_model=EventFavoriteResponse,
 )
 def unfavorite_event_endpoint(
-    event_id: str,
+    event: Event = Depends(get_event_or_404),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    try:
-        event = get_event_by_id(
-            db=db,
-            event_id=event_id,
-        )
+    event_id = event.id
 
-        remove_event_favorite(
-            db=db,
-            user_id=current_user.id,
-            event_id=event.id,
-        )
+    remove_event_favorite(
+        db=db,
+        user_id=current_user.id,
+        event_id=event_id,
+    )
 
-        return EventFavoriteResponse(
-            event_id=str(event.id),
-            is_favorited=False,
-        )
-
-    except ValueError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
-        )
+    return EventFavoriteResponse(
+        event_id=str(event_id),
+        is_favorited=False,
+    )
 
 
 @router.get(
@@ -320,34 +289,50 @@ def unfavorite_event_endpoint(
     response_model=EventFavoriteResponse,
 )
 def get_event_favorite_endpoint(
-    event_id: str,
+    event: Event = Depends(get_event_or_404),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    try:
-        event = get_event_by_id(
-            db=db,
-            event_id=event_id,
-        )
-
-        is_favorited = is_event_favorited(
+    return EventFavoriteResponse(
+        event_id=str(event.id),
+        is_favorited=is_event_favorited(
             db=db,
             user_id=current_user.id,
             event_id=event.id,
-        )
+        ),
+    )
 
-        return EventFavoriteResponse(
-            event_id=str(event.id),
-            is_favorited=is_favorited,
-        )
-    
-    except ValueError as error:
+
+@router.post(
+    "/{event_id}/report",
+    response_model=EventReportResponse,
+)
+def report_event_endpoint(
+    request: EventReportRequest,
+    event: Event = Depends(get_event_or_404),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if event.created_by == current_user.id:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot report your own event.",
         )
 
+    event_id = event.id
 
+    report_event(
+        db=db,
+        reporter_id=current_user.id,
+        event_id=event_id,
+        reason=request.reason,
+        details=request.details,
+    )
+
+    return EventReportResponse(
+        event_id=str(event_id),
+        message="Thanks for letting us know. We will review this event.",
+    )
 
 
 @router.get(
@@ -355,25 +340,10 @@ def get_event_favorite_endpoint(
     response_model=EventResponse,
 )
 def get_event_endpoint(
-    event_id: str,
+    event: Event = Depends(get_event_or_404),
     db: Session = Depends(get_db),
 ):
-    try:
-        event = get_event_by_id(
-            db=db,
-            event_id=event_id,
-        )
-
-        return build_event_response(
-            db=db,
-            event=event,
-        )
-
-    except ValueError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
-        )
+    return build_event_response(db=db, event=event)
 
 
 @router.put(
@@ -381,41 +351,20 @@ def get_event_endpoint(
     response_model=EventResponse,
 )
 def update_event_endpoint(
-    event_id: str,
     request: EventUpdateRequest,
+    event: Event = Depends(get_event_or_404),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    try:
-        event = get_event_by_id(
-            db=db,
-            event_id=event_id,
-        )
+    require_owner(event, current_user, "You can only update your own events.")
 
-        if event.created_by != current_user.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You can only update your own events.",
-            )
+    event = update_event(
+        db=db,
+        event=event,
+        request=request,
+    )
 
-        event = update_event(
-            db=db,
-            event=event,
-            request=request,
-        )
-
-        return build_event_response(
-            db=db,
-            event=event,
-        )
-
-    except ValueError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
-        )
-
-
+    return build_event_response(db=db, event=event)
 
 
 @router.delete(
@@ -423,205 +372,46 @@ def update_event_endpoint(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 def delete_event_endpoint(
-    event_id: str,
+    background_tasks: BackgroundTasks,
+    event: Event = Depends(get_event_or_404),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    try:
-        event = get_event_by_id(
-            db=db,
-            event_id=event_id,
-        )
+    require_owner(event, current_user, "You can only delete your own events.")
 
-        if event.created_by != current_user.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You can only delete your own events.",
-            )
+    image_url = event.image_url
+    folder = event_image_folder(event.id)
 
-        delete_event(
-            db=db,
-            event=event,
-        )
+    delete_event(db=db, event=event)
 
-        return None
-
-    except ValueError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
-        )
+    background_tasks.add_task(delete_image, image_url, folder)
 
 
-def build_nearby_event_response(
-    db: Session,
-    event: Event,
-    latitude: float,
-    longitude: float,
-) -> NearbyEventResponse:
-
-    event_latitude, event_longitude = get_event_coordinates(
-        db=db,
-        event=event,
-    )
-
-    user_location = WKTElement(
-        f"POINT({longitude} {latitude})",
-        srid=4326,
-    )
-
-    result = db.execute(
-        select(
-            ST_Distance(
-                Event.location,
-                user_location,
-            )
-        ).where(
-            Event.id == event.id
-        )
-    ).scalar()
-
-    return NearbyEventResponse(
-        id=str(event.id),
-        title=event.title,
-        description=event.description,
-        category=event.category,
-        image_url=event.image_url,
-        start_time=event.start_time,
-        end_time=event.end_time,
-        venue=event.venue,
-        city=event.city,
-        latitude=event_latitude,
-        longitude=event_longitude,
-        created_by=str(event.created_by),
-        distance_meters=float(result),
-    )
-
-
-
-@router.post("/{event_id}/image")
-async def upload_event_image(
-    event_id: str,
+@router.post(
+    "/{event_id}/image",
+    response_model=EventImageResponse,
+)
+def upload_event_image(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    event: Event = Depends(get_event_or_404),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    # Validate the image type.
-    allowed_types = {
-        "image/jpeg": "jpg",
-        "image/png": "png",
-        "image/webp": "webp",
-    }
-
-    if file.content_type not in allowed_types:
-        raise HTTPException(
-            status_code=400,
-            detail="Only JPEG, PNG, and WebP images are allowed.",
-        )
-
-    # Enforce a 5 MB maximum.
-    contents = await file.read(5 * 1024 * 1024 + 1)
-
-    if not contents or len(contents) > 5 * 1024 * 1024:
-        raise HTTPException(
-            status_code=400,
-            detail="Image must be non-empty and no larger than 5 MB.",
-        )
-
-    # Verify that the event exists and belongs to this user.
-    try:
-        event = get_event_by_id(db=db, event_id=event_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=404,
-            detail="Event not found.",
-        )
-
-    if str(event.created_by) != str(current_user.id):
-        raise HTTPException(
-            status_code=403,
-            detail="You can only upload images for your own events.",
-        )
-
-    # Read credentials from the server environment.
-    supabase_url = os.getenv("SUPABASE_URL")
-    supabase_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
-    bucket = os.getenv(
-        "SUPABASE_EVENT_IMAGES_BUCKET",
-        "event-images",
+    require_owner(
+        event,
+        current_user,
+        "You can only upload images for your own events.",
     )
 
-    if not supabase_url or not supabase_key:
-        raise HTTPException(
-            status_code=500,
-            detail="Image storage is not configured.",
-        )
+    folder = event_image_folder(event.id)
+    old_image_url = event.image_url
 
-    # Use a unique path to avoid filename collisions.
-    extension = allowed_types[file.content_type]
-    object_path = f"{event.id}/{uuid4().hex}.{extension}"
+    new_image_url = store_image(file=file, folder=folder)
 
-    encoded_path = quote(object_path, safe="/")
-    encoded_bucket = quote(bucket, safe="")
+    event.image_url = new_image_url
+    db.commit()
 
-    upload_url = (
-        f"{supabase_url.rstrip('/')}"
-        f"/storage/v1/object/{encoded_bucket}/{encoded_path}"
-    )
+    background_tasks.add_task(delete_image, old_image_url, folder)
 
-    headers = {
-        "Authorization": f"Bearer {supabase_key}",
-        "apikey": supabase_key,
-        "Content-Type": file.content_type,
-        "x-upsert": "false",
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.post(
-                upload_url,
-                content=contents,
-                headers=headers,
-            )
-            response.raise_for_status()
-
-    except httpx.HTTPStatusError as exc:
-        # Log the response on the server, not the secret key.
-        print(
-            "Supabase image upload failed:",
-            exc.response.status_code,
-            exc.response.text,
-        )
-        raise HTTPException(
-            status_code=502,
-            detail="Could not upload the event image.",
-        ) from exc
-
-    except httpx.RequestError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail="Could not connect to image storage.",
-        ) from exc
-
-    # Save the public image URL to the existing event record.
-    public_url = (
-        f"{supabase_url.rstrip('/')}"
-        f"/storage/v1/object/public/{encoded_bucket}/{encoded_path}"
-    )
-
-    try:
-        event.image_url = public_url
-        db.commit()
-        db.refresh(event)
-    except Exception:
-        db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail="Image uploaded, but the event could not be updated.",
-        )
-
-    return {"image_url": public_url}
-
-
-
-
+    return EventImageResponse(image_url=new_image_url)

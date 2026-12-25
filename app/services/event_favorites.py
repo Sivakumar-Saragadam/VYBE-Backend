@@ -1,47 +1,33 @@
 import uuid
+from typing import List
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.models.event import Event
 from app.models.event_favorite import EventFavorite
+from app.services.event_service import (
+    LATITUDE,
+    LONGITUDE,
+    EventRow,
+    not_ended,
+    visible_to,
+)
 
 
 def add_event_favorite(
     db: Session,
     user_id: uuid.UUID,
     event_id: uuid.UUID,
-) -> EventFavorite:
-
-    event = db.scalar(
-        select(Event).where(
-            Event.id == event_id
-        )
+) -> None:
+    # A quick double tap must not fail on the unique constraint.
+    db.execute(
+        insert(EventFavorite)
+        .values(id=uuid.uuid4(), user_id=user_id, event_id=event_id)
+        .on_conflict_do_nothing()
     )
-
-    if not event:
-        raise ValueError("Event not found.")
-
-    existing_favorite = db.scalar(
-        select(EventFavorite).where(
-            EventFavorite.user_id == user_id,
-            EventFavorite.event_id == event_id,
-        )
-    )
-
-    if existing_favorite:
-        return existing_favorite
-
-    favorite = EventFavorite(
-        user_id=user_id,
-        event_id=event_id,
-    )
-
-    db.add(favorite)
     db.commit()
-    db.refresh(favorite)
-
-    return favorite
 
 
 def remove_event_favorite(
@@ -49,17 +35,13 @@ def remove_event_favorite(
     user_id: uuid.UUID,
     event_id: uuid.UUID,
 ) -> None:
-
-    favorite = db.scalar(
-        select(EventFavorite).where(
+    db.execute(
+        delete(EventFavorite).where(
             EventFavorite.user_id == user_id,
             EventFavorite.event_id == event_id,
         )
     )
-
-    if favorite:
-        db.delete(favorite)
-        db.commit()
+    db.commit()
 
 
 def is_event_favorited(
@@ -67,32 +49,30 @@ def is_event_favorited(
     user_id: uuid.UUID,
     event_id: uuid.UUID,
 ) -> bool:
-
-    favorite = db.scalar(
-        select(EventFavorite).where(
+    favorite_id = db.scalar(
+        select(EventFavorite.id).where(
             EventFavorite.user_id == user_id,
             EventFavorite.event_id == event_id,
         )
     )
 
-    return favorite is not None
+    return favorite_id is not None
+
 
 def get_user_event_favorites(
     db: Session,
     user_id: uuid.UUID,
-) -> list[Event]:
-    return db.scalars(
-        select(Event)
+) -> List[EventRow]:
+    return db.execute(
+        select(Event, LATITUDE, LONGITUDE)
         .join(
             EventFavorite,
             EventFavorite.event_id == Event.id,
         )
         .where(
             EventFavorite.user_id == user_id,
-            or_(
-                Event.end_time.is_(None),
-                Event.end_time >= func.now(),
-            ),
+            not_ended(),
+            *visible_to(user_id),
         )
         .order_by(Event.start_time.asc())
     ).all()

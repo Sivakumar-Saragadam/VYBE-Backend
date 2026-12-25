@@ -1,52 +1,65 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import select
-from app import db
-from app.db.session import get_db
-from app.schemas.auth import LogoutRequest, LogoutResponse, MeResponse, RefreshTokenRequest, RefreshTokenResponse, RegisterRequest, RegisterResponse
-from app.services.auth_service import register_user
+from sqlalchemy.orm import Session
 
-from app.schemas.auth import (
-    RegisterRequest,
-    RegisterResponse,
-    VerifyEmailRequest,
-    VerifyEmailResponse,
-)
-
+from app.core.dependencies import get_current_user
 from app.core.jwt import (
     create_access_token,
     create_refresh_token,
     decode_token,
     get_refresh_token_expiration,
 )
-
+from app.core.rate_limit import (
+    email_code_hour_limiter,
+    email_code_minute_limiter,
+    login_limiter,
+)
+from app.db.session import get_db
+from app.models.refresh_token import RefreshToken
+from app.models.user import User
 from app.schemas.auth import (
+    EmailRequest,
     LoginRequest,
     LoginResponse,
+    LogoutRequest,
+    LogoutResponse,
+    MeResponse,
+    MessageResponse,
+    RefreshTokenRequest,
+    RefreshTokenResponse,
     RegisterRequest,
     RegisterResponse,
+    ResetPasswordRequest,
     VerifyEmailRequest,
     VerifyEmailResponse,
-    MeResponse,
 )
-
 from app.services.auth_service import (
+    create_password_reset_code,
+    create_verification_code,
     login_user,
+    normalize_email,
     register_user,
+    reset_password,
     verify_email,
 )
-
-from app.core.dependencies import get_current_user
-from app.models.user import User
-
-
-from app.models.refresh_token import RefreshToken
+from app.services.email_service import (
+    send_password_reset_email,
+    send_verification_email,
+)
 
 
 router = APIRouter(
     prefix="/auth",
     tags=["Authentication"],
 )
+
+
+def limit_email_codes(kind: str, email: str) -> None:
+    # Applied before looking the account up, so the response is the same
+    # whether or not the email is registered.
+    key = f"{kind}:{normalize_email(email)}"
+    email_code_minute_limiter.hit(key)
+    email_code_hour_limiter.hit(key)
 
 
 @router.post(
@@ -56,14 +69,21 @@ router = APIRouter(
 )
 def register(
     request: RegisterRequest,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     try:
-        user = register_user(
+        user, code = register_user(
             db=db,
             full_name=request.full_name,
             email=request.email,
             password=request.password,
+        )
+
+        background_tasks.add_task(
+            send_verification_email,
+            recipient_email=user.email,
+            verification_code=code,
         )
 
         return RegisterResponse(
@@ -108,6 +128,90 @@ def verify_email_endpoint(
         )
 
 
+@router.post(
+    "/resend-verification",
+    response_model=MessageResponse,
+)
+def resend_verification(
+    request: EmailRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    limit_email_codes("verify", request.email)
+
+    result = create_verification_code(db=db, email=request.email)
+
+    if result:
+        email, code = result
+        background_tasks.add_task(
+            send_verification_email,
+            recipient_email=email,
+            verification_code=code,
+        )
+
+    return MessageResponse(
+        message=(
+            "If this email needs verification, a new code has been sent."
+        ),
+    )
+
+
+@router.post(
+    "/forgot-password",
+    response_model=MessageResponse,
+)
+def forgot_password(
+    request: EmailRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    limit_email_codes("reset", request.email)
+
+    result = create_password_reset_code(db=db, email=request.email)
+
+    if result:
+        email, code = result
+        background_tasks.add_task(
+            send_password_reset_email,
+            recipient_email=email,
+            reset_code=code,
+        )
+
+    return MessageResponse(
+        message=(
+            "If this email is registered, a password reset code has been sent."
+        ),
+    )
+
+
+@router.post(
+    "/reset-password",
+    response_model=MessageResponse,
+)
+def reset_password_endpoint(
+    request: ResetPasswordRequest,
+    db: Session = Depends(get_db),
+):
+    try:
+        reset_password(
+            db=db,
+            email=request.email,
+            code=request.code,
+            new_password=request.new_password,
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        )
+
+    login_limiter.clear(normalize_email(request.email))
+
+    return MessageResponse(
+        message="Password reset successfully. Please sign in.",
+    )
+
 
 @router.post(
     "/login",
@@ -117,12 +221,17 @@ def login(
     request: LoginRequest,
     db: Session = Depends(get_db),
 ):
+    limiter_key = normalize_email(request.email)
+    login_limiter.check(limiter_key)
+
     try:
         user = login_user(
             db=db,
             email=request.email,
             password=request.password,
         )
+
+        login_limiter.clear(limiter_key)
 
         access_token = create_access_token(
             user_id=str(user.id),
@@ -150,6 +259,7 @@ def login(
         )
 
     except ValueError as error:
+        login_limiter.add(limiter_key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(error),

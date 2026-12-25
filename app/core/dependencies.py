@@ -11,6 +11,7 @@ from app.models.user import User
 
 
 security = HTTPBearer()
+optional_security = HTTPBearer(auto_error=False)
 
 
 def get_current_user(
@@ -73,3 +74,20 @@ def get_current_user(
         )
 
     return user
+
+
+def get_optional_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(
+        optional_security
+    ),
+    db: Session = Depends(get_db),
+) -> Optional[User]:
+    """Return the signed-in user, or None when no token was sent.
+
+    An expired or invalid token is still a 401, so the app refreshes it
+    instead of silently seeing the signed-out list.
+    """
+    if credentials is None:
+        return None
+
+    return get_current_user(credentials=credentials, db=db)
