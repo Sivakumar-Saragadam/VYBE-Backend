@@ -3,6 +3,8 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
+from app.schemas.event import ReportReason
+
 
 class UserProfileResponse(BaseModel):
     id: str
@@ -44,3 +46,13 @@ class BlockedUserResponse(BaseModel):
 class BlockResponse(BaseModel):
     user_id: str
     is_blocked: bool
+
+
+class UserReportRequest(BaseModel):
+    reason: ReportReason
+    details: Optional[str] = Field(default=None, max_length=1000)
+
+
+class UserReportResponse(BaseModel):
+    user_id: str
+    message: str

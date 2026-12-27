@@ -24,14 +24,18 @@ from app.schemas.user import (
     DeleteAccountRequest,
     UserProfileResponse,
     UserProfileUpdateRequest,
+    UserReportRequest,
+    UserReportResponse,
 )
 from app.services.auth_service import normalize_email
+from app.services.email_service import send_report_email
 from app.services.storage_service import delete_image, profile_image_folder
 from app.services.user_service import (
     block_user,
     delete_user_account,
     get_blocked_profiles,
     get_user_profile,
+    report_user,
     unblock_user,
     update_user_profile,
 )
@@ -229,3 +233,48 @@ def unblock_user_endpoint(
     unblock_user(db=db, blocker_id=current_user.id, blocked_id=user_id)
 
     return BlockResponse(user_id=str(user_id), is_blocked=False)
+
+
+@router.post(
+    "/{user_id}/report",
+    response_model=UserReportResponse,
+)
+def report_user_endpoint(
+    user_id: UUID,
+    request: UserReportRequest,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if user_id == current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot report yourself.",
+        )
+
+    try:
+        report_user(
+            db=db,
+            reporter_id=current_user.id,
+            reported_id=user_id,
+            reason=request.reason,
+            details=request.details,
+        )
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        )
+
+    background_tasks.add_task(
+        send_report_email,
+        "user",
+        str(user_id),
+        request.reason,
+        request.details,
+    )
+
+    return UserReportResponse(
+        user_id=str(user_id),
+        message="Thanks for letting us know. We will review this person.",
+    )

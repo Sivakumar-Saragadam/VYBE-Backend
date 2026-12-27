@@ -45,6 +45,7 @@ from app.services.event_service import (
     report_event,
     update_event,
 )
+from app.services.email_service import send_report_email
 from app.services.storage_service import delete_image, event_image_folder
 
 
@@ -309,6 +310,7 @@ def get_event_favorite_endpoint(
 )
 def report_event_endpoint(
     request: EventReportRequest,
+    background_tasks: BackgroundTasks,
     event: Event = Depends(get_event_or_404),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -327,6 +329,14 @@ def report_event_endpoint(
         event_id=event_id,
         reason=request.reason,
         details=request.details,
+    )
+
+    background_tasks.add_task(
+        send_report_email,
+        "event",
+        str(event_id),
+        request.reason,
+        request.details,
     )
 
     return EventReportResponse(

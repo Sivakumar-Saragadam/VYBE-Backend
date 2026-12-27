@@ -1,4 +1,5 @@
 import logging
+from typing import Optional
 
 import httpx
 
@@ -6,6 +7,7 @@ from app.core.config import (
     BREVO_API_KEY,
     BREVO_SENDER_EMAIL,
     BREVO_SENDER_NAME,
+    SUPPORT_EMAIL,
     VERIFICATION_CODE_EXPIRE_MINUTES,
 )
 
@@ -23,26 +25,13 @@ def _send_code_email(
     code: str,
     ignore_note: str,
 ) -> None:
-    if not BREVO_API_KEY:
-        raise RuntimeError("BREVO_API_KEY is not configured.")
-
-    if not BREVO_SENDER_EMAIL:
-        raise RuntimeError("BREVO_SENDER_EMAIL is not configured.")
-
     expiry = f"{VERIFICATION_CODE_EXPIRE_MINUTES} minutes"
 
-    payload = {
-        "sender": {
-            "name": BREVO_SENDER_NAME,
-            "email": BREVO_SENDER_EMAIL,
-        },
-        "to": [
-            {
-                "email": recipient_email,
-            }
-        ],
-        "subject": subject,
-        "htmlContent": f"""
+    _send_email(
+        recipient_email=recipient_email,
+        subject=subject,
+        text=f"{intro} {code}. It expires in {expiry}.",
+        html=f"""
             <html>
                 <body>
                     <h2>{heading}</h2>
@@ -65,8 +54,37 @@ def _send_code_email(
                 </body>
             </html>
         """,
-        "textContent": f"{intro} {code}. It expires in {expiry}.",
+    )
+
+
+def _send_email(
+    recipient_email: str,
+    subject: str,
+    text: str,
+    html: Optional[str] = None,
+) -> None:
+    if not BREVO_API_KEY:
+        raise RuntimeError("BREVO_API_KEY is not configured.")
+
+    if not BREVO_SENDER_EMAIL:
+        raise RuntimeError("BREVO_SENDER_EMAIL is not configured.")
+
+    payload = {
+        "sender": {
+            "name": BREVO_SENDER_NAME,
+            "email": BREVO_SENDER_EMAIL,
+        },
+        "to": [
+            {
+                "email": recipient_email,
+            }
+        ],
+        "subject": subject,
+        "textContent": text,
     }
+
+    if html:
+        payload["htmlContent"] = html
 
     headers = {
         "accept": "application/json",
@@ -124,3 +142,24 @@ def send_password_reset_email(
         )
     except Exception:
         logger.exception("Failed to send password reset email")
+
+
+def send_report_email(
+    kind: str,
+    reported_id: str,
+    reason: str,
+    details: Optional[str],
+) -> None:
+    """Tell the VYBE team about a report. Failures are logged, not raised."""
+    try:
+        _send_email(
+            recipient_email=SUPPORT_EMAIL,
+            subject=f"VYBE report: {kind} ({reason})",
+            text=(
+                f"A VYBE user reported this {kind}: {reported_id}\n"
+                f"Reason: {reason}\n"
+                f"Details: {details or 'none'}"
+            ),
+        )
+    except Exception:
+        logger.exception("Failed to send report email")

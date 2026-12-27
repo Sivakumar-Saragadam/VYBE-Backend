@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 from tests.conftest import API, PASSWORD
 from tests.test_events import JPEG, create, titles
 
@@ -102,3 +104,31 @@ def test_delete_account(client, make_user, storage, sql):
 
     # The email can be used again.
     make_user()
+
+
+def test_reporting_a_user(client, make_user, sql, monkeypatch):
+    emails = []
+    monkeypatch.setattr(
+        "app.api.v1.users.send_report_email", lambda *args: emails.append(args)
+    )
+    reported, reporter = make_user(), make_user("reporter@example.com")
+
+    def report(user_id, reason="spam"):
+        return client.post(
+            f"{API}/users/{user_id}/report",
+            json={"reason": reason, "details": "Fake"},
+            headers=reporter.headers,
+        ).status_code
+
+    assert report(reporter.id) == 400
+    assert report(uuid4()) == 404
+    assert report(reported.id, "nope") == 422
+    assert emails == []
+
+    # Reporting again replaces the first reason.
+    assert report(reported.id) == 200
+    assert report(reported.id, "scam") == 200
+    assert [tuple(row) for row in sql("SELECT reason FROM user_reports")] == [
+        ("scam",)
+    ]
+    assert emails[-1] == ("user", reported.id, "scam", "Fake")

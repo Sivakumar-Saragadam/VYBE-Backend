@@ -12,6 +12,9 @@ BREVO_API_KEY = os.getenv("BREVO_API_KEY")
 BREVO_SENDER_EMAIL = os.getenv("BREVO_SENDER_EMAIL")
 BREVO_SENDER_NAME = os.getenv("BREVO_SENDER_NAME", "VYBE")
 
+# Reports sent from the app arrive here.
+SUPPORT_EMAIL = os.getenv("SUPPORT_EMAIL", "sk.saragadam@gmail.com")
+
 
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY")

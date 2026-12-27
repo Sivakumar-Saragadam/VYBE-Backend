@@ -83,15 +83,19 @@ class EventImageResponse(BaseModel):
     image_url: str
 
 
+# Also used when reporting a user.
+ReportReason = Literal[
+    "spam",
+    "inappropriate",
+    "harassment_or_hate",
+    "violence",
+    "scam",
+    "other",
+]
+
+
 class EventReportRequest(BaseModel):
-    reason: Literal[
-        "spam",
-        "inappropriate",
-        "harassment_or_hate",
-        "violence",
-        "scam",
-        "other",
-    ]
+    reason: ReportReason
     details: Optional[str] = Field(default=None, max_length=1000)
 
 

@@ -6,6 +6,7 @@ from app.models.event import Event
 from app.models.event_favorite import EventFavorite
 from app.models.event_report import EventReport
 from app.models.user_block import UserBlock
+from app.models.user_report import UserReport
 
 
 __all__ = [
@@ -17,4 +18,5 @@ __all__ = [
     "EventFavorite",
     "EventReport",
     "UserBlock",
+    "UserReport",
 ]

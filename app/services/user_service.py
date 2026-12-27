@@ -1,5 +1,5 @@
 import uuid
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
@@ -10,6 +10,7 @@ from app.models.event import Event
 from app.models.user import User
 from app.models.user_block import UserBlock
 from app.models.user_profile import UserProfile
+from app.models.user_report import UserReport
 from app.schemas.user import UserProfileUpdateRequest
 from app.services.storage_service import event_image_folder, profile_image_folder
 
@@ -122,6 +123,34 @@ def block_user(
         insert(UserBlock)
         .values(id=uuid.uuid4(), blocker_id=blocker_id, blocked_id=blocked_id)
         .on_conflict_do_nothing()
+    )
+    db.commit()
+
+
+def report_user(
+    db: Session,
+    reporter_id: uuid.UUID,
+    reported_id: uuid.UUID,
+    reason: str,
+    details: Optional[str],
+) -> None:
+    """Save a report. Reporting the same user again updates the reason."""
+    if not db.scalar(select(User.id).where(User.id == reported_id)):
+        raise ValueError("User not found.")
+
+    statement = insert(UserReport).values(
+        id=uuid.uuid4(),
+        reporter_id=reporter_id,
+        reported_id=reported_id,
+        reason=reason,
+        details=details,
+    )
+
+    db.execute(
+        statement.on_conflict_do_update(
+            constraint="uq_user_reports_reporter_reported",
+            set_={"reason": reason, "details": details},
+        )
     )
     db.commit()
 
