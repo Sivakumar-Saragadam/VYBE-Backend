@@ -3,22 +3,24 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.core.text_filter import PublicText
+
 
 class EventWriteRequest(BaseModel):
-    title: str = Field(min_length=1, max_length=200)
-    description: Optional[str] = None
+    title: PublicText = Field(min_length=1, max_length=200)
+    description: Optional[PublicText] = None
     category: str = Field(min_length=1, max_length=50)
     image_url: Optional[str] = Field(default=None, max_length=500)
 
     start_time: datetime
     end_time: Optional[datetime] = None
 
-    venue: Optional[str] = Field(
+    venue: Optional[PublicText] = Field(
         default=None,
         max_length=200,
     )
 
-    city: Optional[str] = Field(
+    city: Optional[PublicText] = Field(
         default=None,
         max_length=100,
     )

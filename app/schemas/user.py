@@ -3,6 +3,7 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
+from app.core.text_filter import PublicText
 from app.schemas.event import ReportReason
 
 
@@ -22,12 +23,12 @@ class UserProfileResponse(BaseModel):
 class UserProfileUpdateRequest(BaseModel):
     """Optional fields that are left out of the request keep their value."""
 
-    full_name: str = Field(min_length=2, max_length=200)
-    username: str = Field(min_length=3, max_length=50)
-    bio: Optional[str] = None
+    full_name: PublicText = Field(min_length=2, max_length=200)
+    username: PublicText = Field(min_length=3, max_length=50)
+    bio: Optional[PublicText] = None
     profile_image_url: Optional[str] = Field(default=None, max_length=500)
     date_of_birth: Optional[date] = None
-    city: Optional[str] = Field(default=None, max_length=100)
+    city: Optional[PublicText] = Field(default=None, max_length=100)
     latitude: Optional[float] = Field(default=None, ge=-90, le=90)
     longitude: Optional[float] = Field(default=None, ge=-180, le=180)
 

@@ -2,9 +2,11 @@ from typing import Optional
 
 from pydantic import BaseModel, EmailStr, Field
 
+from app.core.text_filter import PublicText
+
 
 class RegisterRequest(BaseModel):
-    full_name: str = Field(
+    full_name: PublicText = Field(
         min_length=2,
         max_length=200,
     )
